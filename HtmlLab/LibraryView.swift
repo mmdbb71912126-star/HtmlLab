@@ -74,6 +74,17 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("文件")
+            .overlay {
+                if model.isImporting {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text("正在导入大文件…")
+                            .font(.system(size: 13, weight: .medium))
+                    }
+                    .padding(22)
+                    .background(RoundedRectangle(cornerRadius: 16).fill(.regularMaterial))
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
@@ -94,7 +105,7 @@ struct LibraryView: View {
                 }
             }
             .fileImporter(isPresented: $showImporter,
-                          allowedContentTypes: [.html, .plainText],
+                          allowedContentTypes: [.item],
                           allowsMultipleSelection: false) { result in
                 switch result {
                 case .success(let urls):
