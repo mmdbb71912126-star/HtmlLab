@@ -36,12 +36,13 @@ final class AppModel: ObservableObject {
 
     @Published var tab: Int = 0
     @Published var toast: String?
+    @Published var isImporting: Bool = false
 
     @Published var files: [HTMLFile] = []
     @Published var currentName: String = "未命名"
     @Published var code: String = Templates.blank {
         didSet {
-            if autoRun, code != oldValue { scheduleRun() }
+            if autoRun, code != oldValue, code.utf8.count < 400_000 { scheduleRun() }
         }
     }
     @Published var previewHTML: String = Templates.blank
@@ -49,6 +50,7 @@ final class AppModel: ObservableObject {
     @Published var autoRun: Bool = true
     @Published var logs: [ConsoleLine] = []
     @Published var showConsole: Bool = false
+    @Published var readOnly: Bool = false
 
     @Published var aiPrompt: String = ""
     @Published var aiBusy: Bool = false
@@ -123,9 +125,19 @@ final class AppModel: ObservableObject {
             return
         }
         currentName = name
-        code = text
         logs = []
+
+        // 大文件：关掉实时预览，避免每改一个字就重新加载整个页面
+        let big = text.utf8.count > 400_000
+        readOnly = text.utf8.count > 3_000_000
+        if big {
+            autoRun = false
+        }
+        code = text
         run()
+        if big {
+            showToast(readOnly ? "超大文件，已进入只读预览，点「运行」刷新" : "大文件已关闭实时预览，改完点「运行」")
+        }
     }
 
     @discardableResult
@@ -146,6 +158,7 @@ final class AppModel: ObservableObject {
             try content.write(to: url(for: n), atomically: true, encoding: .utf8)
             reloadFiles()
             currentName = n
+            readOnly = false
             code = content
             logs = []
             run()
@@ -164,6 +177,7 @@ final class AppModel: ObservableObject {
                 open(name: first.name)
             } else {
                 currentName = "未命名"
+                readOnly = false
                 code = Templates.blank
                 previewHTML = code
                 previewToken += 1
@@ -196,24 +210,42 @@ final class AppModel: ObservableObject {
 
     // MARK: - 导入 / 导出
 
+    /// 后台线程拷文件，避免大文件卡死界面
     func importURL(_ source: URL) {
+        guard !isImporting else { return }
+        isImporting = true
+
         let scoped = source.startAccessingSecurityScopedResource()
-        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: source),
-              let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .unicode) else {
-            showToast("导入失败：不是文本文件")
-            return
-        }
         let raw = source.deletingPathExtension().lastPathComponent
-        let n = uniqueName(raw)
-        do {
-            try text.write(to: url(for: n), atomically: true, encoding: .utf8)
-            reloadFiles()
-            open(name: n)
-            tab = 0
-            showToast("已导入「\(n)」")
-        } catch {
-            showToast("导入失败")
+        let target = url(for: uniqueName(raw))
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+
+            var coordError: NSError?
+            var data: Data?
+            NSFileCoordinator().coordinate(readingItemAt: source, options: [], error: &coordError) { readURL in
+                data = try? Data(contentsOf: readURL, options: .mappedIfSafe)
+            }
+
+            var ok = false
+            if let data = data, !data.isEmpty, data.count < 120 * 1024 * 1024 {
+                ok = ((try? data.write(to: target, options: .atomic)) != nil)
+            }
+
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isImporting = false
+                if ok {
+                    self.reloadFiles()
+                    let n = target.deletingPathExtension().lastPathComponent
+                    self.open(name: n)
+                    self.tab = 0
+                    self.showToast("已导入「\(n)」")
+                } else {
+                    self.showToast("导入失败：读不到文件或超过 120MB")
+                }
+            }
         }
     }
 
@@ -321,6 +353,7 @@ final class AppModel: ObservableObject {
         if asNewFile {
             newFile(name: "AI 生成", content: aiResult)
         } else {
+            readOnly = false
             code = aiResult
             run()
             save()
