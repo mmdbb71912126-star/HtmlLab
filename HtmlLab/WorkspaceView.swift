@@ -3,6 +3,7 @@
 //  HtmlLab
 //
 //  工作台：左边写代码，右边实时预览；窄屏时用分段控件在编辑 / 预览之间切换。
+//  大文件不进编辑器，直接磁盘加载预览。
 //
 
 import SwiftUI
@@ -132,56 +133,77 @@ struct EditorPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text(model.currentName + ".html")
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("实时预览")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color(red: 0.8, green: 0.84, blue: 0.95))
-                Toggle("", isOn: $model.autoRun)
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-                    .scaleEffect(0.75)
+            headerBar
+
+            if model.isLargeFile {
+                largeFileNotice
+            } else {
+                TextEditor(text: $model.code)
+                    .font(.system(size: 13, design: .monospaced))
+                    .foregroundColor(Color(red: 0.90, green: 0.93, blue: 0.98))
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .scrollContentBackground(.hidden)
+                    .padding(.horizontal, 8)
+                    .background(Color(red: 0.08, green: 0.09, blue: 0.13))
+                snippetBar
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Color(red: 0.10, green: 0.11, blue: 0.15))
-
-            if model.readOnly {
-                readOnlyBar
-            }
-
-            TextEditor(text: $model.code)
-                .font(.system(size: 13, design: .monospaced))
-                .foregroundColor(Color(red: 0.90, green: 0.93, blue: 0.98))
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .scrollContentBackground(.hidden)
-                .padding(.horizontal, 8)
-                .background(Color(red: 0.08, green: 0.09, blue: 0.13))
-                .disabled(model.readOnly)
-
-            snippetBar
         }
     }
 
-    private var readOnlyBar: some View {
+    private var headerBar: some View {
         HStack(spacing: 8) {
-            Image(systemName: "lock.fill")
-            Text("文件较大，已锁定编辑避免卡顿")
-                .font(.system(size: 11))
+            Text(model.currentName + ".html")
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(.secondary)
             Spacer()
-            Button("仍要编辑") {
-                model.readOnly = false
-            }
-            .font(.system(size: 11, weight: .semibold))
+            Text("实时预览")
+                .font(.system(size: 12))
+                .foregroundStyle(Color(red: 0.8, green: 0.84, blue: 0.95))
+            Toggle("", isOn: $model.autoRun)
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .scaleEffect(0.75)
+                .disabled(model.isLargeFile)
         }
-        .foregroundStyle(Color(red: 1.0, green: 0.82, blue: 0.45))
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(Color(red: 0.16, green: 0.13, blue: 0.09))
+        .background(Color(red: 0.10, green: 0.11, blue: 0.15))
+    }
+
+    private var largeFileNotice: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            Image(systemName: "doc.zipper")
+                .font(.system(size: 36))
+                .foregroundStyle(Color(red: 0.65, green: 0.70, blue: 0.95))
+            Text("大文件预览模式")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Color(red: 0.92, green: 0.94, blue: 1.0))
+            Text("\(model.currentName).html · \(model.largeFileSize / 1024) KB")
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(Color(red: 0.6, green: 0.65, blue: 0.78))
+            Text("这个文件太大，没有载入编辑器，右边可以直接预览。\n要改内容，把它拷到「文件」App 里改，回到这里会自动重新读盘。")
+                .font(.system(size: 12))
+                .foregroundStyle(Color(red: 0.6, green: 0.65, blue: 0.78))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+
+            Button {
+                model.loadLargeIntoEditor()
+            } label: {
+                Text("试试载入编辑器（仅 3MB 以内）")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(Capsule().fill(Color(red: 0.36, green: 0.31, blue: 0.92)))
+            }
+            .buttonStyle(.plain)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(red: 0.08, green: 0.09, blue: 0.13))
     }
 
     private var snippetBar: some View {
@@ -216,10 +238,17 @@ struct PreviewPane: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            HTMLWebView(html: model.previewHTML, token: model.previewToken) { level, text in
-                model.appendLog(level: level, text: text)
+            if model.isLargeFile, let fileURL = model.previewFileURL {
+                HTMLFileWebView(url: fileURL, token: model.previewToken) { level, text in
+                    model.appendLog(level: level, text: text)
+                }
+                .background(Color.white)
+            } else {
+                HTMLWebView(html: model.previewHTML, token: model.previewToken) { level, text in
+                    model.appendLog(level: level, text: text)
+                }
+                .background(Color.white)
             }
-            .background(Color.white)
 
             if model.showConsole && model.tab == 0 {
                 ConsolePanel(fullHeight: false)
