@@ -149,6 +149,10 @@ struct EditorPane: View {
             .padding(.vertical, 6)
             .background(Color(red: 0.10, green: 0.11, blue: 0.15))
 
+            if model.readOnly {
+                readOnlyBar
+            }
+
             TextEditor(text: $model.code)
                 .font(.system(size: 13, design: .monospaced))
                 .foregroundColor(Color(red: 0.90, green: 0.93, blue: 0.98))
@@ -157,9 +161,27 @@ struct EditorPane: View {
                 .scrollContentBackground(.hidden)
                 .padding(.horizontal, 8)
                 .background(Color(red: 0.08, green: 0.09, blue: 0.13))
+                .disabled(model.readOnly)
 
             snippetBar
         }
+    }
+
+    private var readOnlyBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "lock.fill")
+            Text("文件较大，已锁定编辑避免卡顿")
+                .font(.system(size: 11))
+            Spacer()
+            Button("仍要编辑") {
+                model.readOnly = false
+            }
+            .font(.system(size: 11, weight: .semibold))
+        }
+        .foregroundStyle(Color(red: 1.0, green: 0.82, blue: 0.45))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color(red: 0.16, green: 0.13, blue: 0.09))
     }
 
     private var snippetBar: some View {
