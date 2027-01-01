@@ -69,6 +69,9 @@ final class AppModel: ObservableObject {
     private var toastWork: DispatchWorkItem?
     private let fm = FileManager.default
 
+    /// 超过这个大小就不往编辑器里塞，直接走磁盘预览
+    private let largeThreshold = 600_000
+
     init() {
         apiKey = KeychainStore.load(key: SettingsKey.apiKey) ?? ""
         baseURL = UserDefaults.standard.string(forKey: SettingsKey.baseURL) ?? SettingsKey.defaultBaseURL
@@ -128,9 +131,6 @@ final class AppModel: ObservableObject {
 
     // MARK: - 打开 / 保存 / 新建 / 删除
 
-    /// 超过这个大小就不往编辑器里塞，直接走磁盘预览
-    private let largeThreshold = 600_000
-
     func open(name: String) {
         let fileURL = url(for: name)
         let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
@@ -164,14 +164,13 @@ final class AppModel: ObservableObject {
         run()
     }
 
-    /// 用户主动要求把大文件载入编辑器（有内存风险，限制在 3MB 内）
+    /// 用户主动要求把大文件载入编辑器（限制在 3MB 内）
     func loadLargeIntoEditor() {
-        let fileURL = url(for: currentName)
         if largeFileSize > 3_000_000 {
             showToast("文件太大，编辑器装不下，建议在「文件」App 里改")
             return
         }
-        guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else { return }
+        guard let text = try? String(contentsOf: url(for: currentName), encoding: .utf8) else { return }
         isLargeFile = false
         readOnly = false
         autoRun = false
@@ -264,7 +263,7 @@ final class AppModel: ObservableObject {
 
     // MARK: - 导入 / 导出
 
-    /// 后台线程拷文件，避免大文件卡死界面
+    /// 后台线程拷文件：DocumentPicker(asCopy: true) 给的是临时副本，直接读就行
     func importURL(_ source: URL) {
         guard !isImporting else { return }
         isImporting = true
@@ -277,24 +276,18 @@ final class AppModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             defer { if scoped { source.stopAccessingSecurityScopedResource() } }
 
-            var coordError: NSError?
-            var data: Data?
-            NSFileCoordinator().coordinate(readingItemAt: source, options: [], error: &coordError) { readURL in
-                data = try? Data(contentsOf: readURL, options: .mappedIfSafe)
-            }
-
-            let result: String
-            if let coordError = coordError {
-                result = "协调读取失败：\(coordError.localizedDescription)"
-            } else if let data = data, !data.isEmpty, data.count < 120 * 1024 * 1024 {
-                do {
+            var result = ""
+            do {
+                let data = try Data(contentsOf: source, options: .mappedIfSafe)
+                if data.isEmpty {
+                    result = "文件是空的"
+                } else if data.count > 120 * 1024 * 1024 {
+                    result = "文件超过 120MB"
+                } else {
                     try data.write(to: target, options: .atomic)
-                    result = ""
-                } catch {
-                    result = "写入失败：\(error.localizedDescription)"
                 }
-            } else {
-                result = "读不到内容或文件超过 120MB"
+            } catch {
+                result = error.localizedDescription
             }
 
             DispatchQueue.main.async {
@@ -327,7 +320,6 @@ final class AppModel: ObservableObject {
         let out = dir.appendingPathComponent((name ?? currentName) + ".html")
 
         if let name = name {
-            // 按名字导出：直接拷文件，不经过字符串，大文件也没问题
             try? fm.removeItem(at: out)
             do {
                 try fm.copyItem(at: url(for: name), to: out)
