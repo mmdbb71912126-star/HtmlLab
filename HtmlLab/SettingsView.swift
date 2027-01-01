@@ -47,7 +47,7 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("文件") {
+                Section {
                     HStack {
                         Text("存储位置")
                         Spacer()
@@ -62,6 +62,8 @@ struct SettingsView: View {
                         Text("\(model.files.count)")
                             .foregroundStyle(.secondary)
                     }
+                } header: {
+                    Text("文件")
                 } footer: {
                     Text("所有页面都是普通的 .html 文件，可以直接在「文件」App 里拷进拷出。")
                 }
