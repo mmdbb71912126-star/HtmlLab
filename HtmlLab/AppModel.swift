@@ -7,6 +7,7 @@
 
 import Foundation
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct HTMLFile: Identifiable, Hashable {
@@ -47,6 +48,9 @@ final class AppModel: ObservableObject {
     }
     @Published var previewHTML: String = Templates.blank
     @Published var previewToken: Int = 0
+    @Published var previewFileURL: URL?
+    @Published var isLargeFile: Bool = false
+    @Published var largeFileSize: Int = 0
     @Published var autoRun: Bool = true
     @Published var logs: [ConsoleLine] = []
     @Published var showConsole: Bool = false
@@ -75,6 +79,12 @@ final class AppModel: ObservableObject {
             open(name: first.name)
         } else {
             previewHTML = code
+        }
+
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification,
+                                               object: nil,
+                                               queue: .main) { [weak self] _ in
+            self?.reloadFiles()
         }
     }
 
@@ -118,30 +128,63 @@ final class AppModel: ObservableObject {
 
     // MARK: - 打开 / 保存 / 新建 / 删除
 
+    /// 超过这个大小就不往编辑器里塞，直接走磁盘预览
+    private let largeThreshold = 600_000
+
     func open(name: String) {
         let fileURL = url(for: name)
+        let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        runWork?.cancel()
+        currentName = name
+        logs = []
+
+        if size > largeThreshold {
+            // 超大文件：不读进内存、不进 TextEditor，预览直接从磁盘加载
+            isLargeFile = true
+            largeFileSize = size
+            readOnly = true
+            autoRun = false
+            previewHTML = ""
+            previewFileURL = fileURL
+            code = ""
+            previewToken += 1
+            showToast("大文件：纯预览模式（\(size / 1024) KB）")
+            return
+        }
+
         guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else {
             showToast("读取失败")
             return
         }
-        currentName = name
-        logs = []
-
-        // 大文件：关掉实时预览，避免每改一个字就重新加载整个页面
-        let big = text.utf8.count > 400_000
-        readOnly = text.utf8.count > 3_000_000
-        if big {
-            autoRun = false
-        }
+        isLargeFile = false
+        largeFileSize = size
+        readOnly = false
+        previewFileURL = nil
         code = text
         run()
-        if big {
-            showToast(readOnly ? "超大文件，已进入只读预览，点「运行」刷新" : "大文件已关闭实时预览，改完点「运行」")
+    }
+
+    /// 用户主动要求把大文件载入编辑器（有内存风险，限制在 3MB 内）
+    func loadLargeIntoEditor() {
+        let fileURL = url(for: currentName)
+        if largeFileSize > 3_000_000 {
+            showToast("文件太大，编辑器装不下，建议在「文件」App 里改")
+            return
         }
+        guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else { return }
+        isLargeFile = false
+        readOnly = false
+        autoRun = false
+        code = text
+        run()
     }
 
     @discardableResult
     func save() -> Bool {
+        if isLargeFile {
+            showToast("大文件是只读预览，不会覆盖")
+            return false
+        }
         do {
             try code.write(to: url(for: currentName), atomically: true, encoding: .utf8)
             reloadFiles()
@@ -158,7 +201,9 @@ final class AppModel: ObservableObject {
             try content.write(to: url(for: n), atomically: true, encoding: .utf8)
             reloadFiles()
             currentName = n
+            isLargeFile = false
             readOnly = false
+            previewFileURL = nil
             code = content
             logs = []
             run()
@@ -177,7 +222,9 @@ final class AppModel: ObservableObject {
                 open(name: first.name)
             } else {
                 currentName = "未命名"
+                isLargeFile = false
                 readOnly = false
+                previewFileURL = nil
                 code = Templates.blank
                 previewHTML = code
                 previewToken += 1
@@ -193,7 +240,10 @@ final class AppModel: ObservableObject {
         do {
             try fm.moveItem(at: url(for: old), to: url(for: target))
             reloadFiles()
-            if currentName == old { currentName = target }
+            if currentName == old {
+                currentName = target
+                if isLargeFile { previewFileURL = url(for: target) }
+            }
             showToast("已重命名为「\(target)」")
         } catch {
             showToast("重命名失败")
@@ -201,9 +251,13 @@ final class AppModel: ObservableObject {
     }
 
     func duplicate(name: String) {
-        guard let text = try? String(contentsOf: url(for: name), encoding: .utf8) else { return }
         let n = uniqueName(name + " 副本")
-        try? text.write(to: url(for: n), atomically: true, encoding: .utf8)
+        do {
+            try fm.copyItem(at: url(for: name), to: url(for: n))
+        } catch {
+            showToast("复制失败")
+            return
+        }
         reloadFiles()
         showToast("已复制为「\(n)」")
     }
@@ -214,6 +268,7 @@ final class AppModel: ObservableObject {
     func importURL(_ source: URL) {
         guard !isImporting else { return }
         isImporting = true
+        showToast("开始导入 \(source.lastPathComponent)…")
 
         let scoped = source.startAccessingSecurityScopedResource()
         let raw = source.deletingPathExtension().lastPathComponent
@@ -228,22 +283,30 @@ final class AppModel: ObservableObject {
                 data = try? Data(contentsOf: readURL, options: .mappedIfSafe)
             }
 
-            var ok = false
-            if let data = data, !data.isEmpty, data.count < 120 * 1024 * 1024 {
-                ok = ((try? data.write(to: target, options: .atomic)) != nil)
+            let result: String
+            if let coordError = coordError {
+                result = "协调读取失败：\(coordError.localizedDescription)"
+            } else if let data = data, !data.isEmpty, data.count < 120 * 1024 * 1024 {
+                do {
+                    try data.write(to: target, options: .atomic)
+                    result = ""
+                } catch {
+                    result = "写入失败：\(error.localizedDescription)"
+                }
+            } else {
+                result = "读不到内容或文件超过 120MB"
             }
 
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.isImporting = false
-                if ok {
+                if result.isEmpty {
                     self.reloadFiles()
                     let n = target.deletingPathExtension().lastPathComponent
                     self.open(name: n)
                     self.tab = 0
-                    self.showToast("已导入「\(n)」")
                 } else {
-                    self.showToast("导入失败：读不到文件或超过 120MB")
+                    self.showToast("导入失败：\(result)")
                 }
             }
         }
@@ -259,17 +322,29 @@ final class AppModel: ObservableObject {
 
     /// 把代码导出成临时 .html 文件，交给分享面板
     func exportFile(named name: String? = nil) -> URL? {
-        let text: String
-        if let name = name {
-            text = (try? String(contentsOf: url(for: name), encoding: .utf8)) ?? code
-        } else {
-            text = code
-        }
         let dir = fm.temporaryDirectory.appendingPathComponent("Export", isDirectory: true)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let out = dir.appendingPathComponent((name ?? currentName) + ".html")
+
+        if let name = name {
+            // 按名字导出：直接拷文件，不经过字符串，大文件也没问题
+            try? fm.removeItem(at: out)
+            do {
+                try fm.copyItem(at: url(for: name), to: out)
+                return out
+            } catch {
+                showToast("导出失败")
+                return nil
+            }
+        }
+
+        if isLargeFile {
+            showToast("大文件预览模式，不需要导出")
+            return nil
+        }
+
         do {
-            try text.write(to: out, atomically: true, encoding: .utf8)
+            try code.write(to: out, atomically: true, encoding: .utf8)
             return out
         } catch {
             showToast("导出失败")
@@ -280,6 +355,10 @@ final class AppModel: ObservableObject {
     // MARK: - 实时预览
 
     func run() {
+        if isLargeFile {
+            previewToken += 1
+            return
+        }
         previewHTML = code
         previewToken += 1
     }
@@ -353,6 +432,8 @@ final class AppModel: ObservableObject {
         if asNewFile {
             newFile(name: "AI 生成", content: aiResult)
         } else {
+            isLargeFile = false
+            previewFileURL = nil
             readOnly = false
             code = aiResult
             run()
@@ -387,6 +468,6 @@ final class AppModel: ObservableObject {
         toastWork?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.toast = nil }
         toastWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
     }
 }
