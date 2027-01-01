@@ -11,6 +11,7 @@ import SwiftUI
 struct WorkspaceView: View {
 
     @EnvironmentObject var model: AppModel
+    @StateObject private var web = WebController()
 
     @State private var showAI = false
     @State private var shareURL: URL?
@@ -29,6 +30,7 @@ struct WorkspaceView: View {
                     CompactPane()
                 }
             }
+            .environmentObject(web)
             .navigationTitle(model.currentName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -235,27 +237,98 @@ struct EditorPane: View {
 struct PreviewPane: View {
 
     @EnvironmentObject var model: AppModel
+    @EnvironmentObject var web: WebController
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            if model.isLargeFile, let fileURL = model.previewFileURL {
-                HTMLFileWebView(url: fileURL, token: model.previewToken) { level, text in
-                    model.appendLog(level: level, text: text)
-                }
-                .background(Color.white)
-            } else {
-                HTMLWebView(html: model.previewHTML, token: model.previewToken) { level, text in
-                    model.appendLog(level: level, text: text)
-                }
-                .background(Color.white)
-            }
+        VStack(spacing: 0) {
+            browserBar
 
-            if model.showConsole && model.tab == 0 {
-                ConsolePanel(fullHeight: false)
-                    .frame(height: 150)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            ZStack(alignment: .bottom) {
+                if model.isLargeFile, let fileURL = model.previewFileURL {
+                    HTMLFileWebView(url: fileURL,
+                                    token: model.previewToken,
+                                    controller: web,
+                                    onLog: { level, text in model.appendLog(level: level, text: text) },
+                                    onDownload: { name, data in model.saveDownloadedFile(suggestedName: name, data: data) })
+                        .background(Color.white)
+                } else {
+                    HTMLWebView(html: model.previewHTML,
+                                token: model.previewToken,
+                                controller: web,
+                                onLog: { level, text in model.appendLog(level: level, text: text) },
+                                onDownload: { name, data in model.saveDownloadedFile(suggestedName: name, data: data) })
+                        .background(Color.white)
+                }
+
+                if model.showConsole && model.tab == 0 {
+                    ConsolePanel(fullHeight: false)
+                        .frame(height: 150)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
         }
+    }
+
+    private var browserBar: some View {
+        HStack(spacing: 6) {
+            Button {
+                web.goBack()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .frame(width: 34, height: 32)
+            }
+            .disabled(!web.canGoBack)
+            .opacity(web.canGoBack ? 1 : 0.35)
+            .accessibilityLabel("后退")
+
+            Button {
+                web.goForward()
+            } label: {
+                Image(systemName: "chevron.right")
+                    .frame(width: 34, height: 32)
+            }
+            .disabled(!web.canGoForward)
+            .opacity(web.canGoForward ? 1 : 0.35)
+            .accessibilityLabel("前进")
+
+            Button {
+                if web.isLoading {
+                    web.webView?.stopLoading()
+                } else {
+                    model.run()
+                }
+            } label: {
+                Image(systemName: web.isLoading ? "xmark" : "arrow.clockwise")
+                    .frame(width: 34, height: 32)
+            }
+            .accessibilityLabel("刷新")
+
+            Text(web.title.isEmpty ? "预览" : web.title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                web.enterFullScreen()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    Text("全屏")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(Color(red: 0.36, green: 0.31, blue: 0.92)))
+                .foregroundStyle(.white)
+            }
+            .accessibilityLabel("全屏预览")
+        }
+        .font(.system(size: 15, weight: .semibold))
+        .foregroundStyle(Color(red: 0.30, green: 0.34, blue: 0.45))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Color(red: 0.955, green: 0.965, blue: 0.985))
     }
 }
 
