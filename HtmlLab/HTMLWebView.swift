@@ -5,7 +5,7 @@
 //  WKWebView 包装：
 //  - HTMLWebView：加载 HTML 字符串（编辑器里的小文件）
 //  - HTMLFileWebView：直接从磁盘加载大文件
-//  都支持：console / JS 报错转发、a[download] 与 blob 下载接管、前进后退状态。
+//  都支持：console / JS 报错转发、a[download] 与 blob 下载接管、前进后退状态、全屏。
 //
 
 import SwiftUI
@@ -128,6 +128,23 @@ private func makeConfiguredWebView(coordinator: WebCoordinator) -> WKWebView {
     return webView
 }
 
+/// 包一层容器：全屏时把 webView 搬走，退出时再装回这个宿主视图
+final class WebHostView: UIView {
+
+    let webView: WKWebView
+
+    init(webView: WKWebView) {
+        self.webView = webView
+        super.init(frame: .zero)
+        backgroundColor = .white
+        webView.frame = bounds
+        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(webView)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
 final class WebCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     let controller: WebController
@@ -145,8 +162,9 @@ final class WebCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDelega
         self.onDownload = onDownload
     }
 
-    func attach(_ webView: WKWebView) {
+    func attach(_ webView: WKWebView, host: WebHostView) {
         controller.webView = webView
+        controller.hostView = host
         controller.canGoBack = webView.canGoBack
         controller.canGoForward = webView.canGoForward
         controller.isLoading = webView.isLoading
@@ -234,18 +252,19 @@ struct HTMLWebView: UIViewRepresentable {
         WebCoordinator(controller: controller, onLog: onLog, onDownload: onDownload)
     }
 
-    func makeUIView(context: Context) -> WKWebView {
+    func makeUIView(context: Context) -> WebHostView {
         let webView = makeConfiguredWebView(coordinator: context.coordinator)
         webView.navigationDelegate = context.coordinator
-        context.coordinator.attach(webView)
-        return webView
+        let host = WebHostView(webView: webView)
+        context.coordinator.attach(webView, host: host)
+        return host
     }
 
-    func updateUIView(_ webView: WKWebView, context: Context) {
+    func updateUIView(_ host: WebHostView, context: Context) {
         let key = "\(token)"
         guard context.coordinator.lastKey != key else { return }
         context.coordinator.lastKey = key
-        webView.loadHTMLString(html, baseURL: nil)
+        host.webView.loadHTMLString(html, baseURL: nil)
     }
 }
 
@@ -262,18 +281,19 @@ struct HTMLFileWebView: UIViewRepresentable {
         WebCoordinator(controller: controller, onLog: onLog, onDownload: onDownload)
     }
 
-    func makeUIView(context: Context) -> WKWebView {
+    func makeUIView(context: Context) -> WebHostView {
         let webView = makeConfiguredWebView(coordinator: context.coordinator)
         webView.navigationDelegate = context.coordinator
-        context.coordinator.attach(webView)
-        return webView
+        let host = WebHostView(webView: webView)
+        context.coordinator.attach(webView, host: host)
+        return host
     }
 
-    func updateUIView(_ webView: WKWebView, context: Context) {
+    func updateUIView(_ host: WebHostView, context: Context) {
         let key = "\(token)-\(url.path)"
         guard context.coordinator.lastKey != key else { return }
         context.coordinator.lastKey = key
-        webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        host.webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
     }
 }
 
