@@ -13,8 +13,6 @@ struct LibraryView: View {
     @EnvironmentObject var model: AppModel
 
     @State private var showImporter = false
-    @State private var showNewAlert = false
-    @State private var newName = ""
     @State private var renameTarget: HTMLFile?
     @State private var renameText = ""
     @State private var shareURL: URL?
@@ -78,7 +76,7 @@ struct LibraryView: View {
                 if model.isImporting {
                     VStack(spacing: 10) {
                         ProgressView()
-                        Text("正在导入大文件…")
+                        Text("正在导入…")
                             .font(.system(size: 13, weight: .medium))
                     }
                     .padding(22)
@@ -89,8 +87,7 @@ struct LibraryView: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
                         Button {
-                            newName = ""
-                            showNewAlert = true
+                            model.newFile(name: "新页面", content: Templates.blank)
                         } label: {
                             Label("新建空白页面", systemImage: "doc.badge.plus")
                         }
@@ -104,21 +101,16 @@ struct LibraryView: View {
                     }
                 }
             }
-            .fileImporter(isPresented: $showImporter,
-                          allowedContentTypes: [.item],
-                          allowsMultipleSelection: false) { result in
-                switch result {
-                case .success(let urls):
-                    if let url = urls.first { model.importURL(url) }
-                case .failure:
-                    model.showToast("取消导入")
-                }
+            // 用 UIDocumentPickerViewController 而不是 SwiftUI 的 .fileImporter
+            .sheet(isPresented: $showImporter) {
+                DocumentPicker(onPick: { url in
+                    model.importURL(url)
+                })
+                .ignoresSafeArea()
             }
-            .alert("新建页面", isPresented: $showNewAlert) {
-                TextField("页面名称（可留空）", text: $newName)
-                Button("取消", role: .cancel) {}
-                Button("创建") {
-                    model.newFile(name: newName, content: Templates.blank)
+            .sheet(isPresented: $showShare) {
+                if let url = shareURL {
+                    ShareSheet(items: [url])
                 }
             }
             .alert("重命名", isPresented: Binding(
@@ -132,11 +124,6 @@ struct LibraryView: View {
                         model.rename(from: target.name, to: renameText)
                     }
                     renameTarget = nil
-                }
-            }
-            .sheet(isPresented: $showShare) {
-                if let url = shareURL {
-                    ShareSheet(items: [url])
                 }
             }
         }
